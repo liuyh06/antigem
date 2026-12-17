@@ -1,6 +1,12 @@
 package ai.antigem.ui.agents
 
-import ai.antigem.data.agent.ChatSessionStore
+import ai.antigem.data.agent.AgentPreferences
+import ai.antigem.ui.components.ChatInputBar
+import ai.antigem.ui.components.ChatWindow
+import ai.antigem.domain.model.AiModel
+import ai.antigem.domain.model.ThinkingPreference
+import androidx.compose.foundation.text.input.TextFieldState
+import kotlinx.coroutines.flow.MutableStateFlow
 import ai.antigem.data.agent.codex.*
 import ai.antigem.data.agent.queue.*
 import ai.antigem.data.remote.AgyBridgeService
@@ -62,8 +68,21 @@ class SteerDeviceTest {
         }
     }
 
-    @Test fun queueAndSteerAgainstLocalTransport() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Supply only an isolated transport and a ready test account. All send logic is the production chat VM.
+    private fun field(obj: Any, name: String) = obj.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test fun queueArrowAndDirectSendThroughComposer() = runBlocking {
+        val vm = withContext(Dispatchers.Main) { ChatViewModelHolder.get(app) }
+        val backend = vm.codexBackend
+        val agentPrefs = field(vm, "agentPrefs").get(vm) as AgentPreferences
+        val enabled = field(agentPrefs, "_enabled").get(agentPrefs) as MutableStateFlow<Set<AgentKind>>
+        val state = field(backend, "_state").get(backend) as MutableStateFlow<CodexState>
+        val oldEnabled = enabled.value
+        val oldState = state.value
+        val original = vm.messageQueue.settings.value
+        val client = field(backend, "client")
+        val oldClient = client.get(backend)
         val calls = CopyOnWriteArrayList<JSONObject>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
@@ -72,7 +91,7 @@ class SteerDeviceTest {
             val rpc = if (buf.size > 0) JSONObject(buf.readUtf8()) else JSONObject()
             val result = when (rpc.optString("method")) {
                 "thread/read" -> """{"thread":{"id":"sample","status":{"type":"active"}}}"""
-                "thread/turns/list" -> """{"data":[{"id":"turn-one","status":"inProgress","items":[]}]}"""
+                "thread/turns/list" -> """{"data":[{"id":"turn-one","status":"inProgress","items":[{"id":"p1","type":"userMessage","content":[{"type":"text","text":"start"}]}]}]}"""
                 "thread/queue/list" -> """{"data":[]}"""
                 "turn/steer", "thread/queue/add", "turn/start", "turn/interrupt" -> {
                     calls.add(rpc)
@@ -84,40 +103,69 @@ class SteerDeviceTest {
                 .body("""{"success":true,"result":$result}""".toResponseBody()).build()
         }.build()
         try {
-            val backend = CodexChatBackend(app, scope, ChatSessionStore(), CodexPreferences(app),
-                CodexBridgeClient(AgyBridgeService(http)), rememberChoices = false)
-            withContext(Dispatchers.Main) { backend.selectConversation("sample") }
+            val manager = vm.messageQueue
+            withContext(Dispatchers.Main) {
+                client.set(backend, CodexBridgeClient(AgyBridgeService(http)))
+                enabled.value = oldEnabled + AgentKind.CODEX
+                state.value = CodexState.READY
+                manager.configure(QueueSettings(persist = false))
+                backend.selectConversation("sample")
+            }
             withTimeout(15000) { backend.isLoadingConversation.first { !it } }
             assertEquals("turn-one", backend.steerTurnId("sample"))
             assertNull(backend.steerTurnId("other"))
-            val key = QueueKey(AgentKind.CODEX, "sample", "local")
-            val storage = object : QueueStorage {
-                override fun settings() = QueueSettings()
-                override fun configure(settings: QueueSettings) {}
-                override suspend fun load() = emptyList<ChatQueue>()
-                override suspend fun save(queues: List<ChatQueue>, persist: Boolean) = emptyList<PendingMessage>()
+            val draft = TextFieldState("first correction")
+            compose.setContent {
+                MaterialTheme {
+                    ChatWindow(true, false, "sample", AgentKind.CODEX) {
+                        ChatInputBar(
+                            selectedModel = AiModel("test", "Codex"), agent = AgentKind.CODEX,
+                            quota = null, thinkingPreference = ThinkingPreference(), textFieldState = draft,
+                            onOpenModelSelector = {}, onOpenThinkingSelector = {}, isStreaming = true,
+                            onSendMessage = { text ->
+                                if (vm.sendMessage(text)) draft.edit { replace(0, length, "") }
+                            },
+                            onStopStreaming = { error("unexpected stop") }, messageQueue = manager,
+                            voiceEnabled = false, restoreEditor = false
+                        )
+                    }
+                }
             }
-            withContext(Dispatchers.Main) {
-                val manager = MessageQueueManager(scope, storage, {
-                    QueueTarget(key, backend.isStreaming.value, true, steerTurnId = backend.steerTurnId("sample"))
-                }, { _, delivery -> backend.sendMessage(delivery.message.text, delivery) }, { error("storage") })
-                assertEquals(QueueDecision.QUEUED, manager.enqueueIfNeeded("later", emptyList()))
-                assertNull(manager.view.value!!.queue.sending)
-                assertTrue(calls.isEmpty())
-                manager.remove(key)
-                manager.configure(QueueSettings(steerCodex = true))
-                manager.enqueueIfNeeded("change to green", emptyList())
-                withTimeout(15000) { manager.view.first { it == null } }
+            compose.onNodeWithContentDescription(L.queue.add).assertIsEnabled().performClick()
+            compose.waitForIdle()
+            assertTrue(calls.isEmpty())
+            val arrow = compose.onNodeWithContentDescription(L.queue.steerNow("first correction"))
+            arrow.assertIsDisplayed().assertIsEnabled()
+            screenshot("arrow")
+            arrow.performTouchInput { click() }
+            compose.waitUntil(15000) { calls.size == 1 && manager.view.value == null }
+            compose.runOnIdle { draft.edit { replace(0, length, "keep queued") } }
+            compose.onNodeWithContentDescription(L.queue.add).performClick()
+            compose.runOnIdle {
+                manager.configure(manager.settings.value.copy(steerCodex = true))
+                draft.edit { replace(0, length, "direct correction") }
             }
-            val rpc = calls.single()
-            assertEquals("turn/steer", rpc.getString("method"))
-            val params = rpc.getJSONObject("params")
-            assertEquals("sample", params.getString("threadId"))
-            assertEquals("turn-one", params.getString("expectedTurnId"))
-            assertEquals("change to green", params.getJSONArray("input").getJSONObject(0).getString("text"))
+            compose.onNodeWithContentDescription(L.common.send).assertIsEnabled().performTouchInput { click() }
+            compose.waitUntil(15000) { calls.size == 2 && manager.view.value?.queue?.items?.size == 1 }
+            assertEquals("keep queued", manager.view.value!!.queue.items.single().text)
+            for ((i, expected) in listOf("first correction", "direct correction").withIndex()) {
+                val rpc = calls[i]
+                assertEquals("turn/steer", rpc.getString("method"))
+                val params = rpc.getJSONObject("params")
+                assertEquals("sample", params.getString("threadId"))
+                assertEquals("turn-one", params.getString("expectedTurnId"))
+                assertTrue(params.getJSONArray("input").getJSONObject(0).getString("text").contains(expected))
+            }
+            assertEquals(2, calls.size)
             assertTrue(backend.isStreaming.value)
         } finally {
-            scope.cancel()
+            withContext(Dispatchers.Main) {
+                vm.messageQueue.view.value?.queue?.let { vm.messageQueue.forget(it.key) }
+                vm.messageQueue.configure(original)
+                client.set(backend, oldClient)
+                enabled.value = oldEnabled
+                state.value = oldState
+            }
         }
     }
 }

@@ -31,13 +31,13 @@ jobs:
         with:
           cache-read-only: false
       - name: Test message queue and assemble arm64 debug app
-        run: ./gradlew --no-configuration-cache --stacktrace :app:testDebugUnitTest --tests 'ai.antigem.data.agent.queue.*' :app:assembleDebug
+        run: ./gradlew -PappId=ai.steerqa -PappName="AntiGem Steer" --no-configuration-cache --stacktrace :app:testDebugUnitTest --tests 'ai.antigem.data.agent.queue.*' :app:assembleDebug
       - name: Check package and record checksum
         run: |
           cd app/build/outputs/apk/debug
           apk=$(find . -name '*.apk' -print -quit)
           test -n "$apk"
-          test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")" = ai.antidev
+          test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")" = ai.steerqa
           sha256sum "$apk" | tee SHA256SUMS
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -58,7 +58,7 @@ jobs:
           mv "$src" "$RUNNER_TEMP/all-android-tests"
           mkdir -p "$src/$(dirname "$file")"
           cp "$RUNNER_TEMP/all-android-tests/$file" "$src/$file"
-          ./gradlew --no-configuration-cache --stacktrace :app:assembleDebugAndroidTest
+          ./gradlew -PappId=ai.steerqa -PappName="AntiGem Steer" --no-configuration-cache --stacktrace :app:assembleDebugAndroidTest
       - name: Upload device tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
