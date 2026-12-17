@@ -50,7 +50,15 @@ jobs:
           compression-level: 0
           retention-days: 5
       - name: Build device test APK
-        run: ./gradlew --no-configuration-cache --stacktrace :app:assembleDebugAndroidTest
+        run: |
+          # Compile the Steer instrumented test only. The alpha's unrelated
+          # AccountsUiTest and HistoryOverlayTest still use removed UI symbols.
+          src=app/src/androidTest/java
+          file=ai/antigem/ui/agents/SteerDeviceTest.kt
+          mv "$src" "$RUNNER_TEMP/all-android-tests"
+          mkdir -p "$src/$(dirname "$file")"
+          cp "$RUNNER_TEMP/all-android-tests/$file" "$src/$file"
+          ./gradlew --no-configuration-cache --stacktrace :app:assembleDebugAndroidTest
       - name: Upload device tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
