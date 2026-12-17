@@ -89,6 +89,7 @@ internal fun AppQueueCard(manager: MessageQueueManager, view: QueueView, enabled
                 q.paused == QueuePause.ERROR -> L.queue.failed
                 paused && view.automatic -> L.queue.paused
                 !view.available -> L.queue.offline
+                view.steerTurnId != null && q.items.any { view.canSendNow(it) } -> L.queue.steerHint
                 !view.canSend -> L.queue.waiting
                 !view.automatic -> L.queue.ready
                 q.awaitingTurn -> L.queue.held
@@ -139,8 +140,11 @@ internal fun AppQueueCard(manager: MessageQueueManager, view: QueueView, enabled
                                 IconButton({ edit = item }, button) {
                                     Icon(Icons.Rounded.Edit, L.queue.edit, Modifier.size(16.dp), tint = AppColors.textSecondary)
                                 }
-                                IconButton({ manager.send(key, item.id) }, button, enabled = view.canSend) {
-                                    Icon(Icons.Rounded.ArrowUpward, L.components.queuedMessagesCard.sendNowValue(label.take(60)), Modifier.size(19.dp))
+                                IconButton({ manager.send(key, item.id, turnId = view.steerTurnId) },
+                                    button, enabled = view.canSendNow(item)) {
+                                    val action = if (view.steerTurnId != null) L.queue.steerNow(label.take(60))
+                                        else L.components.queuedMessagesCard.sendNowValue(label.take(60))
+                                    Icon(Icons.Rounded.ArrowUpward, action, Modifier.size(19.dp))
                                 }
                                 IconButton({ manager.remove(key, item.id) }, button) {
                                     Icon(Icons.Rounded.Close, L.components.queuedMessagesCard.deleteValue(label.take(60)),

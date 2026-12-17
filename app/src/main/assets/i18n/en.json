@@ -2650,6 +2650,8 @@
     "queue.codexModeInfo": "Queue waits for the reply to finish. Steer sends new input to the current turn at the next opportunity. Other agents keep using the queue.",
     "queue.queueMode": "Queue",
     "queue.steerMode": "Steer",
+    "queue.steerHint": "Tap ↑ to send a message to the current turn",
+    "queue.steerNow": "Steer current turn: {value}",
     "queue.automatic": "Send automatically",
     "queue.deliveryInfo": "Send one message after each reply while this chat is open. Turn off to send items manually.",
     "queue.delay": "Delay before sending",

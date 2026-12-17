@@ -50,18 +50,106 @@ class MessageQueueManagerTest {
 
     private val codex = QueueTarget(a.copy(agent = AgentKind.CODEX), busy = true, available = true, steerTurnId = "turn1")
 
-    @Test fun steerIsOptInAndDoesNotJumpAnExistingQueue() = runTest {
+    @Test fun directSteerLeavesOlderQueueItemsAlone() = runTest {
         target = codex
         val m = manager()
         m.add("queue by default")
         m.configure(settings.copy(steerCodex = true))
-        m.add("keep the order")
         runCurrent()
         assertTrue(sent.isEmpty())
+        m.add("steer now")
+        runCurrent()
+        assertEquals("steer now", sent.single().message.text)
+        assertEquals("turn1", sent.single().steerTurnId)
+        sent.single().accepted()
+        runCurrent()
+        assertEquals("queue by default", m.view.value!!.queue.items.single().text)
         m.finish()
         tick()
-        assertEquals("queue by default", sent.single().message.text)
-        assertNull(sent.single().steerTurnId)
+        assertEquals("queue by default", sent[1].message.text)
+        assertNull(sent[1].steerTurnId)
+    }
+
+    @Test fun queueArrowSteersOnlySelectedMessageAndNeverEnablesAutoSend() = runTest {
+        target = codex
+        val m = manager()
+        m.add("later")
+        m.add("now")
+        tick(3000)
+        val view = m.view.value!!
+        val selected = view.queue.items.last()
+        assertFalse(view.autoReady)
+        assertTrue(view.canSendNow(selected))
+        assertTrue(sent.isEmpty())
+        m.send(codex.key, selected.id, turnId = view.steerTurnId)
+        m.send(codex.key, selected.id, turnId = view.steerTurnId)
+        runCurrent()
+        assertEquals("now", sent.single().message.text)
+        assertEquals("turn1", sent.single().steerTurnId)
+        sent.single().accepted()
+        tick(3000)
+        assertEquals(1, sent.size)
+        assertEquals("later", m.view.value!!.queue.items.single().text)
+    }
+
+    @Test fun arrowFollowsTurnAvailabilityAndRejectsStaleClicks() = runTest {
+        target = codex.copy(steerTurnId = null)
+        val m = manager()
+        m.add("hold")
+        val item = m.view.value!!.queue.items.single()
+        assertFalse(m.view.value!!.canSendNow(item))
+        target = codex
+        m.refresh()
+        val arrow = m.view.value!!
+        assertTrue(arrow.canSendNow(item))
+        target = codex.copy(steerTurnId = "other")
+        m.send(codex.key, item.id, turnId = arrow.steerTurnId)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        target = codex.copy(available = false)
+        m.refresh()
+        assertFalse(m.view.value!!.canSendNow(item))
+    }
+
+    @Test fun directSteerWaitsForActualTurnId() = runTest {
+        target = codex.copy(steerTurnId = null, startingTurn = true)
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        m.add("early")
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        target = codex
+        m.refresh()
+        runCurrent()
+        assertEquals("turn1", sent.single().steerTurnId)
+        assertEquals("early", sent.single().message.text)
+    }
+
+    @Test fun startupFailureDoesNotSteerTheFollowingTurn() = runTest {
+        target = codex.copy(steerTurnId = null, startingTurn = true)
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true, automatic = false))
+        m.add("early")
+        m.finish()
+        target = codex
+        m.refresh()
+        runCurrent()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun commandsAndUnsupportedAgentsStayQueued() = runTest {
+        target = codex
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        m.add("/new")
+        var view = m.view.value!!
+        assertFalse(view.canSendNow(view.queue.items.single()))
+        target = codex.copy(key = a)
+        m.add("other agent")
+        view = m.view.value!!
+        assertFalse(view.canSendNow(view.queue.items.single()))
+        runCurrent()
+        assertTrue(sent.isEmpty())
     }
 
     @Test fun steerSerializesFollowUpsAndWaitsForAcknowledgement() = runTest {
