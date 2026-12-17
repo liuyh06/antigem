@@ -226,8 +226,9 @@ class CodexChatBackend(
     var onTurnFinished: () -> Unit = {}
 
     // Snapshot for the main-thread queue. The worker checks the turn again after preparing attachments.
-    @Volatile private var steerTarget: Pair<String, String>? = null
-    fun steerTurnId(chat: String): String? = steerTarget?.takeIf { it.first == chat }?.second
+    private val _steerTarget = MutableStateFlow<Pair<String, String>?>(null)
+    val steerTarget = _steerTarget.asStateFlow()
+    fun steerTurnId(chat: String): String? = steerTarget.value?.takeIf { it.first == chat }?.second
 
     // ---- below: only touched on [worker]
     private val worker = Dispatchers.Default.limitedParallelism(1)
@@ -1135,7 +1136,7 @@ class CodexChatBackend(
      * chat opened takes over its live copy, if it has one (on [worker]).
      */
     private fun switchTo(id: String?) {
-        steerTarget = null
+        _steerTarget.value = null
         val left = attachedId
         if (left != null && left != id && transcript.isTurnActive && !left.startsWith("codex-new-")) shadows[left] = transcript
         transcript = id?.let { shadows.remove(it) } ?: CodexTranscript(id.orEmpty())
@@ -2096,11 +2097,8 @@ class CodexChatBackend(
         }
         _messages.value = ai.antigem.ui.chat.ChatPerf.emit { transcript.toChatMessages(id, awaiting, question) }
         _pendingApprovals.value = mine.filter { !it.isQuestion }
-        val active = transcript.activeTurnId
-        if (steerTarget?.first != id || steerTarget?.second != active) {
-            steerTarget = active?.let { id to it }
-        }
         _isStreaming.value = transcript.isTurnActive
+        _steerTarget.value = transcript.activeTurnId?.let { id to it }
         _lastPlan.value = if (transcript.isTurnActive) null else transcript.lastPlan
     }
 

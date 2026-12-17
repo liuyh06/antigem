@@ -665,7 +665,7 @@ fun ChatInputBar(
     val queueSettings = messageQueue?.settings?.collectAsState()?.value
     val queueEnabled = queueSettings?.enabled == true
     val steering = queueEnabled && queueSettings?.steerCodex == true &&
-        agent == ai.antigem.domain.model.AgentKind.CODEX && isStreaming && appQueue == null
+        agent == ai.antigem.domain.model.AgentKind.CODEX && isStreaming && appQueue?.queue?.paused == null
     val addingToQueue = queueEnabled && !steering && (isStreaming || isBackgroundActive || appQueue != null)
     val familyColor = if (selectedModel.family == ModelFamily.CLAUDE) ClaudeTerracotta else GeminiBlue
     val voice = isRecordingAudio || isLiveDictating || isTranscribingAudio
