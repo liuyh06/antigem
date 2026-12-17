@@ -125,7 +125,7 @@ class SettingsNavigationTest {
             val nav = navigation(origin, allowed = { true })
             nav.openSearch()
             nav.openResult(SettingsRoute.of(AGENT_MEMORY)) {
-                nav.search.target = SearchTarget(AGENT_MEMORY, "row", 1L)
+                nav.search.target = SearchTarget(AGENT_MEMORY, "row", page = null, title = "row", token = 1L)
             }
             assertNull(other.search.target)
             nav.open(AGENT_HISTORY)
@@ -134,8 +134,8 @@ class SettingsNavigationTest {
             assertEquals(AGENT_MEMORY, nav.current.section)
             nav.back()
             assertTrue(nav.searchOpen)
-            assertFalse(other.search.takeBackToResults())
-            assertTrue(nav.search.takeBackToResults())
+            assertFalse(other.search.backToResults)
+            assertTrue(nav.search.backToResults)
             nav.back()
             assertEquals(origin, nav.current)
         }

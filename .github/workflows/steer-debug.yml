@@ -6,7 +6,7 @@ permissions:
   contents: read
 concurrency:
   group: codex-steer-debug
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   debug:
     if: github.repository == 'liuyh06/antigem'
