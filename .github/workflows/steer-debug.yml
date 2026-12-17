@@ -6,7 +6,7 @@ permissions:
   contents: read
 concurrency:
   group: codex-steer-debug
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   debug:
     if: github.repository == 'liuyh06/antigem'
@@ -37,7 +37,7 @@ jobs:
           cd app/build/outputs/apk/debug
           apk=$(find . -name '*.apk' -print -quit)
           test -n "$apk"
-          test "$(apkanalyzer manifest application-id "$apk")" = ai.antidev
+          test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")" = ai.antidev
           sha256sum "$apk" | tee SHA256SUMS
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -48,6 +48,15 @@ jobs:
             app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
+          retention-days: 5
+      - name: Build device test APK
+        run: ./gradlew --no-configuration-cache --stacktrace :app:assembleDebugAndroidTest
+      - name: Upload device tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Steer-device-tests
+          path: app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
           retention-days: 5
       - name: Upload queue test results
         if: always()
