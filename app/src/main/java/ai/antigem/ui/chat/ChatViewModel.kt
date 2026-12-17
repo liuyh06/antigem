@@ -898,7 +898,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 else -> PromptExpansion.hidden(memory) + prompt
             }
             val target = if (delivery != null) queueTarget() else null
-            if (delivery != null && (target == null || destination != target.key || target.busy || !target.available)) {
+            if (delivery != null && (target == null || destination != target.key || !target.accepts(delivery.steerTurnId))) {
                 delivery.rejected()
             } else backendOf(currentConversation.value?.agent).sendMessage(prepared, delivery)
         }
@@ -2273,7 +2273,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return QueueTarget(
             queueKey(c.agent, c.id), busy, available && !backend.isLoadingConversation.value,
             failed = backend.conversationError.value != null || (finished && last.content.contains("<!-- error")),
-            completedHistory = finished
+            completedHistory = finished,
+            steerTurnId = if (c.agent == AgentKind.CODEX && !waiting && memoryWait == null && backend.isStreaming.value)
+                codexBackend.steerTurnId(c.id) else null
         )
     }
 

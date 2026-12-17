@@ -48,6 +48,104 @@ class MessageQueueManagerTest {
     }
     private fun TestScope.tick(ms: Long = 1000) { advanceTimeBy(ms); runCurrent() }
 
+    private val codex = QueueTarget(a.copy(agent = AgentKind.CODEX), busy = true, available = true, steerTurnId = "turn1")
+
+    @Test fun steerIsOptInAndDoesNotJumpAnExistingQueue() = runTest {
+        target = codex
+        val m = manager()
+        m.add("queue by default")
+        m.configure(settings.copy(steerCodex = true))
+        m.add("keep the order")
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        m.finish()
+        tick()
+        assertEquals("queue by default", sent.single().message.text)
+        assertNull(sent.single().steerTurnId)
+    }
+
+    @Test fun steerSerializesFollowUpsAndWaitsForAcknowledgement() = runTest {
+        target = codex
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true, automatic = false))
+        m.add("one")
+        m.add("two")
+        runCurrent()
+        assertEquals("turn1", sent.single().steerTurnId)
+        assertEquals("one", sent.single().message.text)
+        assertEquals(2, m.view.value!!.queue.items.size)
+        sent.single().accepted()
+        runCurrent()
+        assertEquals("two", sent[1].message.text)
+        assertEquals("turn1", sent[1].steerTurnId)
+        sent[1].accepted()
+        runCurrent()
+        assertNull(m.view.value)
+    }
+
+    @Test fun unknownSteerResultRequiresReviewInsteadOfAutomaticResend() = runTest {
+        target = codex
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        m.add("keep me")
+        runCurrent()
+        sent.single().rejected()
+        runCurrent()
+        m.finish()
+        tick(5000)
+        assertEquals(1, sent.size)
+        val q = m.view.value!!.queue
+        assertEquals(QueuePause.UNCONFIRMED, q.paused)
+        assertEquals("keep me", q.items.single().text)
+    }
+
+    @Test fun turnChangeDuringMediaReadDoesNotSteerTheNextTurn() = runTest {
+        target = codex
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        readMs = 100
+        m.add("specific to turn one")
+        runCurrent()
+        target = codex.copy(steerTurnId = "turn2")
+        tick(100)
+        assertTrue(sent.isEmpty())
+        assertNull(m.view.value!!.queue.sending)
+        m.finish()
+        tick(1200)
+        assertNull(sent.single().steerTurnId)
+    }
+
+    @Test fun switchingChatsDuringPreparationNeverRedirectsInput() = runTest {
+        target = codex
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        readMs = 100
+        m.add("only here")
+        runCurrent()
+        target = codex.copy(key = codex.key.copy(chat = "other"))
+        tick(100)
+        assertTrue(sent.isEmpty())
+        target = codex
+        m.refresh()
+        assertEquals("only here", m.view.value!!.queue.items.single().text)
+    }
+
+    @Test fun steerKeepsOrdinarySendsAndOtherAgentsUnchanged() = runTest {
+        val m = manager()
+        m.configure(settings.copy(steerCodex = true))
+        target = codex.copy(busy = false, steerTurnId = null)
+        assertEquals(QueueDecision.SEND, m.enqueueIfNeeded("idle", emptyList()))
+        target = codex.copy(key = b)
+        m.add("not Codex")
+        target = codex.copy(steerTurnId = null)
+        m.add("still starting")
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        m.configure(settings.copy(enabled = false))
+        target = codex
+        assertEquals(QueueDecision.SEND, m.enqueueIfNeeded("native", emptyList()))
+    }
+
     @Test fun defaultsAndOneAtATime() = runTest {
         val m = manager()
         assertTrue(settings.enabled && settings.automatic)

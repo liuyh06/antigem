@@ -17,7 +17,8 @@ data class QueueSettings(
     val delaySeconds: Int = 1,
     val persist: Boolean = true,
     val pauseOnStop: Boolean = true,
-    val pauseOnError: Boolean = true
+    val pauseOnError: Boolean = true,
+    val steerCodex: Boolean = false
 )
 
 @Serializable
@@ -28,7 +29,9 @@ data class PendingMessage(
     val text: String,
     val attachments: List<ChatAttachment>,
     val id: String = UUID.randomUUID().toString(),
-    val media: Map<Int, Int> = emptyMap()
+    val media: Map<Int, Int> = emptyMap(),
+    // Never steer restored messages into a later turn.
+    @kotlinx.serialization.Transient val steerTurnId: String? = null
 )
 
 enum class QueueDecision { SEND, QUEUED, FULL }
@@ -50,8 +53,12 @@ data class QueueTarget(
     val busy: Boolean,
     val available: Boolean,
     val failed: Boolean = false,
-    val completedHistory: Boolean = false
-)
+    val completedHistory: Boolean = false,
+    val steerTurnId: String? = null
+) {
+    fun accepts(turnId: String?): Boolean = available && if (turnId == null) !busy
+        else busy && key.agent == AgentKind.CODEX && steerTurnId == turnId
+}
 
 data class QueueView(
     val queue: ChatQueue,
@@ -63,7 +70,7 @@ data class QueueView(
 }
 
 /** Only a positive response from the backend retires the item. A timeout needs human review. */
-class QueueDelivery(val message: PendingMessage) {
+class QueueDelivery(val message: PendingMessage, val steerTurnId: String? = null) {
     internal val result = CompletableDeferred<Boolean>()
     fun accepted() { result.complete(true) }
     fun rejected() { result.complete(false) }
@@ -164,12 +171,18 @@ class MessageQueueManager(
         val q = queues[t.key]
         if (q == null && !t.busy) return QueueDecision.SEND
         if (!loaded || attachments.size > 32) return QueueDecision.FULL
-        val item = PendingMessage(text, attachments.toList())
+        // Keep commands and existing backlogs in order. Only fresh follow-ups can join a live turn.
+        val turn = t.steerTurnId?.takeIf { id ->
+            prefs.value.steerCodex && t.accepts(id) && !text.trimStart().startsWith("/") &&
+                (q == null || (q.sending != null && q.items.all { it.steerTurnId == id }))
+        }
+        val item = PendingMessage(text, attachments.toList(), steerTurnId = turn)
         val current = q ?: ChatQueue(t.key)
         val next = current.copy(items = current.items + item)
         if (!fits(next)) return QueueDecision.FULL
         queues[t.key] = next
         changed()
+        if (turn != null && q == null) dispatch(t.key, item.id, auto = false, turnId = turn)
         return QueueDecision.QUEUED
     }
 
@@ -292,10 +305,13 @@ class MessageQueueManager(
         else q.copy(items = q.items.toMutableList().apply { add(to, removeAt(from)) })
     }
 
-    fun send(key: QueueKey, id: String, auto: Boolean = false) {
+    fun send(key: QueueKey, id: String, auto: Boolean = false) =
+        dispatch(key, id, auto, turnId = null)
+
+    private fun dispatch(key: QueueKey, id: String, auto: Boolean, turnId: String?) {
         val t = target() ?: return
         val q = queues[key] ?: return
-        if (!loaded || key != t.key || t.busy || !t.available || q.sending != null || editing != null) return
+        if (!loaded || key != t.key || !t.accepts(turnId) || q.sending != null || editing != null) return
         if (auto && (visible.value?.autoReady != true || q.items.first().id != id)) return
         val item = q.items.firstOrNull { it.id == id } ?: return
         queues[key] = q.copy(sending = id, awaitingTurn = true)
@@ -310,12 +326,13 @@ class MessageQueueManager(
             }
             val current = queues[key] ?: return@launch
             val now = target()
-            if (now?.key != key || now.busy || !now.available ||
+            if (now?.key != key || !now.accepts(turnId) ||
+                (turnId != null && (current.paused != null || !prefs.value.enabled || !prefs.value.steerCodex)) ||
                 (auto && (current.paused != null || !prefs.value.enabled || !(current.automatic ?: prefs.value.automatic)))) {
                 update(key) { it.copy(sending = null, awaitingTurn = now?.busy == true) }
                 return@launch
             }
-            val delivery = QueueDelivery(message)
+            val delivery = QueueDelivery(message, turnId)
             try {
                 deliver(key, delivery)
             } catch (e: CancellationException) {
@@ -329,6 +346,11 @@ class MessageQueueManager(
             update(actual) {
                 if (accepted == true) it.copy(sending = null, items = it.items.filterNot { m -> m.id == id })
                 else it.copy(sending = null, paused = QueuePause.UNCONFIRMED, awaitingTurn = false)
+            }
+            // A second follow-up may have arrived while the first RPC was in flight.
+            if (accepted == true && turnId != null && actual == key) {
+                val next = queues[key]?.takeIf { it.paused == null }?.items?.firstOrNull()
+                if (next != null && next.steerTurnId == turnId) dispatch(key, next.id, auto = false, turnId = turnId)
             }
         }
     }

@@ -225,6 +225,10 @@ class CodexChatBackend(
     /** Called after each finished turn of the chat on screen. */
     var onTurnFinished: () -> Unit = {}
 
+    // Snapshot for the main-thread queue. The worker checks the turn again after preparing attachments.
+    @Volatile private var steerTarget: Pair<String, String>? = null
+    fun steerTurnId(chat: String): String? = steerTarget?.takeIf { it.first == chat }?.second
+
     // ---- below: only touched on [worker]
     private val worker = Dispatchers.Default.limitedParallelism(1)
     private var transcript = CodexTranscript()
@@ -978,6 +982,7 @@ class CodexChatBackend(
         }
         val st = _state.value
         if (st.isBlocking && !(st == CodexState.SIGNED_OUT && codexProviderOf(_selectedModelId.value).isNotEmpty())) {
+            delivery?.rejected()
             _toasts.tryEmit("Codex is not available: ${st.label}. Check Settings → Codex.")
             return
         }
@@ -991,12 +996,17 @@ class CodexChatBackend(
         store.currentConversation.value = updated
         _conversationError.value = null
         val clientId = "agm_" + UUID.randomUUID()
-        _isStreaming.value = true
+        val steer = delivery?.takeIf { it.steerTurnId != null }
+        if (steer == null) _isStreaming.value = true
         backendScope.launch(worker) {
+            if (steer != null && (attachedId != conv.id || transcript.activeTurnId != steer.steerTurnId)) {
+                steer.rejected()
+                return@launch
+            }
             if (attachedId != conv.id) switchTo(conv.id)
             val isNew = conv.id !in createdSnapshot()
             val busy = !isNew && transcript.isTurnActive
-            if (busy && delivery != null) {
+            if (busy && delivery != null && steer == null) {
                 delivery.rejected()
                 return@launch
             }
@@ -1008,11 +1018,26 @@ class CodexChatBackend(
             val skill = Regex("^/([A-Za-z0-9_.:-]+)(\\s|$)").find(ai.antigem.data.remote.PromptExpansion.collapse(text).trim())?.groupValues?.get(1)?.let { n -> skillPaths[n]?.let { n to it } }
             val skillInput = skill?.let { (n, path) -> buildJsonObject { put("type", "skill"); put("name", n); put("path", path) } }
             val input = JsonArray(listOf(textInput(promptText)) + listOfNotNull(skillInput) + inputs)
-            if (busy) {
-                // Codex is working on this chat: the message waits in Codex's queue and runs after the current turn
-                // (its project checkpoint, when on, is marked mid-turn and never holds the reply up)
+            if (busy || steer != null) {
+                if (steer != null && (attachedId != conv.id || transcript.activeTurnId != steer.steerTurnId)) {
+                    steer.rejected()
+                    return@launch
+                }
+                // A mid-turn checkpoint never holds the reply up.
                 ai.antigem.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.CODEX, conv.id, updated.workspaceUri, clientId, text)
                 sentTo.add(conv.id)
+                if (steer != null) {
+                    val result = client.rpc("turn/steer", buildJsonObject {
+                        put("threadId", conv.id)
+                        put("expectedTurnId", steer.steerTurnId)
+                        put("input", input)
+                        put("clientUserMessageId", clientId)
+                    })
+                    // An ambiguous timeout must not cause an automatic resend.
+                    if (result.isSuccess) steer.accepted() else steer.rejected()
+                    return@launch
+                }
+                // With the app queue disabled, retain the native Codex queue.
                 client.rpc("thread/queue/add", buildJsonObject {
                     put("threadId", conv.id); put("input", input); put("clientUserMessageId", clientId)
                 }).onSuccess {
@@ -1110,6 +1135,7 @@ class CodexChatBackend(
      * chat opened takes over its live copy, if it has one (on [worker]).
      */
     private fun switchTo(id: String?) {
+        steerTarget = null
         val left = attachedId
         if (left != null && left != id && transcript.isTurnActive && !left.startsWith("codex-new-")) shadows[left] = transcript
         transcript = id?.let { shadows.remove(it) } ?: CodexTranscript(id.orEmpty())
@@ -2070,6 +2096,10 @@ class CodexChatBackend(
         }
         _messages.value = ai.antigem.ui.chat.ChatPerf.emit { transcript.toChatMessages(id, awaiting, question) }
         _pendingApprovals.value = mine.filter { !it.isQuestion }
+        val active = transcript.activeTurnId
+        if (steerTarget?.first != id || steerTarget?.second != active) {
+            steerTarget = active?.let { id to it }
+        }
         _isStreaming.value = transcript.isTurnActive
         _lastPlan.value = if (transcript.isTurnActive) null else transcript.lastPlan
     }

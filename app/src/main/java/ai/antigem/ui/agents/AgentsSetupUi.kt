@@ -310,6 +310,19 @@ fun MessageQueueSettings() {
                 AgentSwitchRow(L.queue.enable, L.queue.about, settings.enabled) { manager.configure(settings.copy(enabled = it)) }
             }
             if (settings.enabled) {
+                SearchableSetting(SettingsSection.MESSAGE_QUEUE, L.queue.codexMode, hint = L.queue.codexModeInfo, keywords = "codex steer queue mid turn follow up") {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(L.queue.codexMode, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(L.queue.codexModeInfo, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SegmentedSelector(
+                            options = listOf(false to L.queue.queueMode, true to L.queue.steerMode),
+                            selected = settings.steerCodex,
+                            accent = MaterialTheme.colorScheme.primary,
+                            onSelect = { manager.configure(settings.copy(steerCodex = it)) },
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
                 SearchableSetting(SettingsSection.MESSAGE_QUEUE, L.queue.automatic, hint = L.queue.deliveryInfo, keywords = "manual queue delivery") {
                     AgentSwitchRow(L.queue.automatic, L.queue.deliveryInfo, settings.automatic) { manager.configure(settings.copy(automatic = it)) }
                 }

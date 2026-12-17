@@ -19,6 +19,15 @@ class QueueFilesTest {
     }
     private fun media() = temp.root.listFiles()!!.filter { it.extension == "b64" }
 
+    @Test fun restoredMessagesCannotTargetAnOldTurn() = runTest {
+        val disk = files()
+        val msg = PendingMessage("steer", emptyList(), steerTurnId = "old-turn")
+        disk.save(listOf(ChatQueue(key.copy(agent = AgentKind.CODEX), listOf(msg))), true)
+        val restored = files().load().single().items.single()
+        assertEquals(msg.id, restored.id)
+        assertNull(restored.steerTurnId)
+    }
+
     @Test fun largePayloadsStayOutOfIndexAndAreLoadedIndividually() = runTest {
         val disk = files()
         val image = ChatAttachment(name = "photo", path = "", isImage = true, base64 = "YWJj".repeat(1_000_000))

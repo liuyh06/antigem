@@ -662,8 +662,11 @@ fun ChatInputBar(
     val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
     val canSend = hasText || attachments.isNotEmpty()
     val appQueue = messageQueue?.view?.collectAsState()?.value
-    val queueEnabled = messageQueue?.settings?.collectAsState()?.value?.enabled == true
-    val addingToQueue = queueEnabled && (isStreaming || isBackgroundActive || appQueue != null)
+    val queueSettings = messageQueue?.settings?.collectAsState()?.value
+    val queueEnabled = queueSettings?.enabled == true
+    val steering = queueEnabled && queueSettings?.steerCodex == true &&
+        agent == ai.antigem.domain.model.AgentKind.CODEX && isStreaming && appQueue == null
+    val addingToQueue = queueEnabled && !steering && (isStreaming || isBackgroundActive || appQueue != null)
     val familyColor = if (selectedModel.family == ModelFamily.CLAUDE) ClaudeTerracotta else GeminiBlue
     val voice = isRecordingAudio || isLiveDictating || isTranscribingAudio
     val cancelPress = remember { MutableInteractionSource() }
@@ -797,7 +800,7 @@ fun ChatInputBar(
                         onDictate = if (voiceEnabled && !isStreaming && !voice) ::startLiveDictation else null,
                         action = action,
                         blocked = if (!sending) null else blocked ?: L.chat.screen.chooseApiModel.takeIf { needsApiModel },
-                        warning = sending && (isBackgroundActive || (isStreaming && !addingToQueue)),
+                        warning = sending && !steering && (isBackgroundActive || (isStreaming && !addingToQueue)),
                         separateStop = isStreaming && canSend, onStop = onStopStreaming,
                         onPrimary = {
                             when (action) {
