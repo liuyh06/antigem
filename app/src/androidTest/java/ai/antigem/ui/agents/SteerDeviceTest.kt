@@ -46,11 +46,11 @@ class SteerDeviceTest {
         val storage = AndroidQueueStorage(app)
         val original = storage.settings()
         try {
-            compose.onNodeWithText(L.queue.queueMode).performScrollTo().performClick()
+            compose.onNodeWithText(L.queue.queueMode).assertIsDisplayed().performClick()
             compose.waitForIdle()
             assertFalse(storage.settings().steerCodex)
             screenshot("queue")
-            compose.onNodeWithText(L.queue.steerMode).performScrollTo().performClick()
+            compose.onNodeWithText(L.queue.steerMode).assertIsDisplayed().performClick()
             compose.waitForIdle()
             assertTrue(AndroidQueueStorage(app).settings().steerCodex)
             screenshot("steer")
